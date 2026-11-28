@@ -70,6 +70,8 @@ pub enum ParamBoundsError {
     ObserversPerValidator(u64),
     MaxPendingWithdrawalsPerValidator(u64),
     MaxValidatorCount(u64),
+    MinimumValidatorCount(u64),
+    InvalidDepositTax(u64),
 }
 
 impl ParamBoundsError {
@@ -86,6 +88,8 @@ impl ParamBoundsError {
                 "max pending withdrawals per validator out of bounds"
             }
             Self::MaxValidatorCount(_) => "max validator count out of bounds",
+            Self::MinimumValidatorCount(_) => "minimum validator count out of bounds",
+            Self::InvalidDepositTax(_) => "invalid deposit tax out of bounds",
         }
     }
 }
@@ -120,6 +124,14 @@ impl std::fmt::Display for ParamBoundsError {
             Self::MaxValidatorCount(v) => write!(
                 f,
                 "max validator count {v} must be between {MIN_MAX_VALIDATOR_COUNT} and {MAX_MAX_VALIDATOR_COUNT}"
+            ),
+            Self::MinimumValidatorCount(v) => write!(
+                f,
+                "minimum validator count {v} must be at least {MIN_MINIMUM_VALIDATOR_COUNT}"
+            ),
+            Self::InvalidDepositTax(v) => write!(
+                f,
+                "invalid deposit tax {v} must not exceed {MAX_INVALID_DEPOSIT_TAX}"
             ),
         }
     }
@@ -171,6 +183,14 @@ impl ProtocolParam {
                 if !(MIN_MAX_VALIDATOR_COUNT..=MAX_MAX_VALIDATOR_COUNT).contains(&v) =>
             {
                 Err(ParamBoundsError::MaxValidatorCount(v))
+            }
+            ProtocolParam::MinimumValidatorCount(v) if v < MIN_MINIMUM_VALIDATOR_COUNT => {
+                Err(ParamBoundsError::MinimumValidatorCount(v))
+            }
+            ProtocolParam::InvalidDepositTax(v)
+                if !(MIN_INVALID_DEPOSIT_TAX..=MAX_INVALID_DEPOSIT_TAX).contains(&v) =>
+            {
+                Err(ParamBoundsError::InvalidDepositTax(v))
             }
             _ => Ok(()),
         }
@@ -272,15 +292,9 @@ impl TryFrom<ProtocolParamRequest> for ProtocolParam {
                     ));
                 }
                 let bytes: [u8; 8] = request.param.as_slice().try_into()?;
-                let minimum_validator_count = u64::from_le_bytes(bytes);
-                if minimum_validator_count < MIN_MINIMUM_VALIDATOR_COUNT {
-                    return Err(anyhow!(
-                        "Minimum validator count {minimum_validator_count} is below minimum {MIN_MINIMUM_VALIDATOR_COUNT}"
-                    ));
-                }
-                Ok(ProtocolParam::MinimumValidatorCount(
-                    minimum_validator_count,
-                ))
+                let param = ProtocolParam::MinimumValidatorCount(u64::from_le_bytes(bytes));
+                param.validate().map_err(|e| anyhow!("{e}"))?;
+                Ok(param)
             }
             0x08 => {
                 if request.param.len() != 8 {
@@ -290,13 +304,9 @@ impl TryFrom<ProtocolParamRequest> for ProtocolParam {
                     ));
                 }
                 let bytes: [u8; 8] = request.param.as_slice().try_into()?;
-                let invalid_deposit_tax = u64::from_le_bytes(bytes);
-                if invalid_deposit_tax > MAX_INVALID_DEPOSIT_TAX {
-                    return Err(anyhow!(
-                        "Invalid deposit tax {invalid_deposit_tax} exceeds maximum {MAX_INVALID_DEPOSIT_TAX}"
-                    ));
-                }
-                Ok(ProtocolParam::InvalidDepositTax(invalid_deposit_tax))
+                let param = ProtocolParam::InvalidDepositTax(u64::from_le_bytes(bytes));
+                param.validate().map_err(|e| anyhow!("{e}"))?;
+                Ok(param)
             }
             0x09 => {
                 if request.param.len() != 8 {
@@ -457,23 +467,19 @@ impl Read for ProtocolParam {
             }
             0x07 => {
                 let value = buf.try_get_u64().map_err(|_| Error::EndOfBuffer)?;
-                if value < MIN_MINIMUM_VALIDATOR_COUNT {
-                    return Err(Error::Invalid(
-                        "ProtocolParam",
-                        "minimum validator count out of bounds",
-                    ));
-                }
-                Ok(ProtocolParam::MinimumValidatorCount(value))
+                let param = ProtocolParam::MinimumValidatorCount(value);
+                param
+                    .validate()
+                    .map_err(|e| Error::Invalid("ProtocolParam", e.reason()))?;
+                Ok(param)
             }
             0x08 => {
                 let value = buf.try_get_u64().map_err(|_| Error::EndOfBuffer)?;
-                if !(MIN_INVALID_DEPOSIT_TAX..=MAX_INVALID_DEPOSIT_TAX).contains(&value) {
-                    return Err(Error::Invalid(
-                        "ProtocolParam",
-                        "invalid deposit tax out of bounds",
-                    ));
-                }
-                Ok(ProtocolParam::InvalidDepositTax(value))
+                let param = ProtocolParam::InvalidDepositTax(value);
+                param
+                    .validate()
+                    .map_err(|e| Error::Invalid("ProtocolParam", e.reason()))?;
+                Ok(param)
             }
             0x09 => {
                 let value = buf.try_get_u64().map_err(|_| Error::EndOfBuffer)?;
@@ -1100,5 +1106,36 @@ mod tests {
             ProtocolParam::read(&mut buf.as_ref()),
             Err(Error::EndOfBuffer)
         ));
+    }
+
+    #[test]
+    fn validate_rejects_invalid_deposit_tax_above_max() {
+        // `validate()` is documented as the authoritative bounds check for every
+        // scalar-bounded param. `InvalidDepositTax` has a bound, so it must be
+        // rejected above its maximum here, not only at the call sites.
+        assert!(
+            ProtocolParam::InvalidDepositTax(MAX_INVALID_DEPOSIT_TAX + 1)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            ProtocolParam::InvalidDepositTax(MAX_INVALID_DEPOSIT_TAX)
+                .validate()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn validate_rejects_minimum_validator_count_below_floor() {
+        assert!(
+            ProtocolParam::MinimumValidatorCount(MIN_MINIMUM_VALIDATOR_COUNT - 1)
+                .validate()
+                .is_err()
+        );
+        assert!(
+            ProtocolParam::MinimumValidatorCount(MIN_MINIMUM_VALIDATOR_COUNT)
+                .validate()
+                .is_ok()
+        );
     }
 }
