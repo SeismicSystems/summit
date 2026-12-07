@@ -75,7 +75,7 @@ jobs:
   build:
     name: build summit (linux amd64)
     # The oldest Ubuntu runner offered: its glibc is the floor (see header).
-    runs-on: ubuntu-22.04
+    runs-on: depot-ubuntu-22.04-4
     timeout-minutes: 120
     permissions:
       contents: read
@@ -226,7 +226,7 @@ jobs:
     name: publish ${{ needs.build.outputs.tag }}
     needs: build
     if: needs.build.outputs.publish == 'true'
-    runs-on: ubuntu-22.04
+    runs-on: depot-ubuntu-22.04-4
     timeout-minutes: 15
     permissions:
       contents: write
