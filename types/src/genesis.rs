@@ -240,6 +240,22 @@ impl Genesis {
     }
 
     fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
+        // `genesis_hash()` decodes `eth_genesis_hash` with `expect`, and its doc
+        // comment states the value is "validated at load time". Enforce that
+        // contract here: a malformed hash must be a clean load-time error, not a
+        // node-startup panic. Every startup path reads it through `genesis_hash()`
+        // (node/src/args.rs, node/src/config.rs), so without this check a genesis
+        // the loader accepts crashes the node on boot.
+        match from_hex(&self.eth_genesis_hash) {
+            Some(bytes) if bytes.len() == 32 => {}
+            _ => {
+                return Err(format!(
+                    "eth_genesis_hash must be a 32-byte hex string, got {:?}",
+                    self.eth_genesis_hash
+                )
+                .into());
+            }
+        }
         // Genesis epoch length must satisfy the same bounds as a runtime
         // EpochLength protocol-parameter update (hence the shared ProtocolParam
         // validation). An oversized launch value defers every epoch-boundary
@@ -412,6 +428,30 @@ mod tests {
             let found_addr = genesis.ip_of(&validator.node_public_key);
             assert_eq!(found_addr, Some(validator.ip_address));
         }
+    }
+
+    /// `genesis_hash()` decodes `eth_genesis_hash` with `expect`, so a malformed
+    /// value panics the node at startup (node/src/args.rs, node/src/config.rs).
+    /// `validate()` must reject it at load time instead.
+    #[test]
+    fn accepts_valid_eth_genesis_hash() {
+        let genesis = Genesis::load_from_file("../example_genesis.toml").unwrap();
+        assert!(genesis.validate().is_ok());
+    }
+
+    #[test]
+    fn rejects_non_hex_eth_genesis_hash() {
+        let mut genesis = Genesis::load_from_file("../example_genesis.toml").unwrap();
+        genesis.eth_genesis_hash = "not a hex string".to_string();
+        assert!(genesis.validate().is_err());
+    }
+
+    #[test]
+    fn rejects_wrong_length_eth_genesis_hash() {
+        let mut genesis = Genesis::load_from_file("../example_genesis.toml").unwrap();
+        // Valid hex, but 2 bytes instead of 32.
+        genesis.eth_genesis_hash = "0x1234".to_string();
+        assert!(genesis.validate().is_err());
     }
 
     /// A genesis value equal to the runtime upper bound is the largest
